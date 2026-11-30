@@ -1,133 +1,108 @@
----
-title: RAG Project API & Demo
-colorFrom: blue
-colorTo: green
-sdk: docker
-app_port: 8000
----
+# RAG Project
 
-# RAG Project API
-(The rest of your README.md file follows...)
+A retrieval-augmented question-answering API. Documents are chunked, embedded
+and stored in ChromaDB; each question is expanded into several search
+queries, the candidates are reranked with a cross-encoder, and an LLM answers
+from the top passages only. A small gold-set evaluation script measures
+whether retrieval finds the right chunks.
 
-# RAG Project API
+## How a question is answered
 
-This project is a complete, end-to-end Retrieval-Augmented Generation (RAG) system built from scratch. It's designed to answer questions based on ingested documents, leveraging a sophisticated pipeline that includes multi-query retrieval, reranking, and high-speed inference with the Groq API. The entire application is containerized with Docker for easy setup and deployment.
-
----
-## Architecture
-
-The system follows a modern RAG architecture designed for accuracy and performance.
-
-
-
-**Data Flow:**
-1.  **Client:** A user sends a query via the API or a UI.
-2.  **FastAPI Backend:** The main application orchestrates the entire process.
-3.  **Cache Check:** Redis is checked first for a cached response to the query.
-4.  **Multi-Query Generation:** If not cached, the user's query is sent to a Groq LLM to generate multiple, diverse sub-queries.
-5.  **Initial Retrieval:** All sub-queries are used to fetch candidate documents from the **ChromaDB** vector store.
-6.  **Reranking:** A **Cross-Encoder** model re-scores the retrieved candidates for higher relevance.
-7.  **Generation:** The top-ranked documents are combined with the original query into a final prompt, which is sent to the **Groq LLM** to generate the final answer.
-8.  **Response & Caching:** The final answer is sent to the client and stored in **Redis** for future requests.
-
-**Supporting Services:**
-* **PostgreSQL:** For session storage.
-* **MinIO:** For S3-compatible object storage.
-* **GitHub Actions:** For Continuous Integration (CI), including linting, testing, and evaluation.
-
----
-## Features
-
-* **Advanced RAG Pipeline:** Implements Multi-Query Retrieval and Cross-Encoder Reranking for high-accuracy answers.
-* **High-Speed Generation:** Uses the Groq API for near-instant LLM inference.
-* **Fully Containerized:** The entire stack (API, databases, cache) is managed by Docker Compose for one-command setup.
-* **Performance Optimized:** Includes a Redis-based caching layer for repeated queries.
-* **Automated Evaluation:** Comes with a Python script to measure retrieval precision and answer quality against a "gold standard" dataset.
-* **CI/CD Ready:** Includes a GitHub Actions workflow for automated linting, testing, and evaluation.
-* **Secure:** Implemented with basic API rate limiting to prevent abuse.
-
----
-## 💻 Tech Stack
-
-* **Backend:** Python 3.11, FastAPI
-* **LLM Integration:** Groq API (`llama-3.1-8b-instant`)
-* **Embeddings:** `all-MiniLM-L6-v2` (Sentence Transformers)
-* **Reranker:** `cross-encoder/ms-marco-MiniLM-L-6-v2`
-* **Vector Database:** ChromaDB
-* **Cache:** Redis
-* **Storage:** PostgreSQL, MinIO
-* **Dev Environment:** Docker, Docker Compose
-* **CI/CD:** GitHub Actions
-* **Frontend:** Streamlit
-
----
-## Getting Started
-
-### Prerequisites
-* Docker and Docker Compose installed.
-* Python 3.11 installed.
-* A Groq API Key (get one from [GroqCloud](https://console.groq.com/keys)).
-
-### Local Development Setup
-1.  **Clone the repository:**
-    ```bash
-    git clone <https://github.com/VachanGupta/ragproject>
-    cd rag-project
-    ```
-2.  **Set up your environment variables:**
-    ```bash
-    cp .env.template .env
-    ```
-    Now, open the `.env` file and add your `GROQ_API_KEY`.
-
-3.  **Build and run the application:**
-    ```bash
-    docker-compose up --build -d
-    ```
-    The `-d` flag runs the services in the background. You can view logs with `docker-compose logs -f`. The API will be available at `http://127.0.0.1:8000`.
-
----
-## Usage
-
-### Ingest Data
-Send your document text to the `/ingest` endpoint.
-```bash
-curl -X POST "[http://127.0.0.1:8000/api/v1/ingest](http://127.0.0.1:8000/api/v1/ingest)" \
--H "Content-Type: application/json" \
--d '{
-  "doc_id": "product-001",
-  "text": "The new QuantumLeap X is a revolutionary smartphone with a 200MP camera. It features a holographic display and a self-charging battery that lasts for 100 hours.\n\n The phone is made of durable titanium and is available in cosmic black and stardust silver. The QuantumLeap X is also water-resistant up to 50 meters."
-}'
+```
+query ─► Redis cache? ─hit─► cached answer
+            │ miss
+            ▼
+   LLM rewrites the query into 3 search queries (+ the original)
+            ▼
+   ChromaDB: top 5 chunks per query, de-duplicated
+            ▼
+   cross-encoder reranks the candidates against the original query
+            ▼
+   top 3 chunks ─► LLM answers from that context only ─► cache 10 min
 ```
 
-### Chat with the API
-Ask a question to the `/chat` endpoint.
+- **Multi-query retrieval** catches chunks a single embedding of the user's
+  wording would miss.
+- **Reranking** with `cross-encoder/ms-marco-MiniLM-L-6-v2` scores each
+  (question, chunk) pair jointly, which is more precise than vector distance
+  alone.
+- **Grounded answers:** the final prompt tells the model to answer only from
+  the retrieved context and to say "I don't know" otherwise. Each response
+  returns the source chunks and their IDs.
+- `/chat` is rate-limited to 30 requests per minute per client.
+
+## Stack
+
+Python 3.11, FastAPI, ChromaDB, Sentence Transformers
+(`all-MiniLM-L6-v2` embeddings), Groq (`llama-3.1-8b-instant`), Redis,
+Docker Compose, Streamlit UI, pytest.
+
+`models/` holds local copies of both models (Git LFS), saved by
+`download_models.py`.
+
+## Run
+
+You need Docker and a Groq API key.
+
 ```bash
-curl -X POST "[http://127.0.0.1:8000/api/v1/chat](http://127.0.0.1:8000/api/v1/chat)" \
--H "Content-Type: application/json" \
--d '{
-  "query": "What is the phone made of and is it water resistant?"
-}'
+git clone https://github.com/VachanGupta/ragproject.git
+cd ragproject
+cp .env.template .env        # then set GROQ_API_KEY
+docker compose up --build -d
 ```
 
-### Run the Streamlit UI
-Make sure you have installed the local Python dependencies first (`pip install -r requirements.txt`).
+The API is at http://127.0.0.1:8000 (interactive docs at `/docs`). Compose
+also starts Postgres and MinIO, which are reserved for session and document
+storage; the API does not use them yet.
+
+### Ingest a document
+
+Text is split into chunks on blank lines; chunk IDs are `<doc_id>_<n>`. This
+is the sample document the evaluation set refers to:
+
 ```bash
-streamlit run streamlit_app.py
+curl -X POST http://127.0.0.1:8000/api/v1/ingest \
+  -H "Content-Type: application/json" \
+  -d '{
+    "doc_id": "product-001",
+    "text": "The new QuantumLeap X is a revolutionary smartphone with a 200MP camera. It features a holographic display and a self-charging battery that lasts for 100 hours.\n\nThe phone is made of durable titanium and is available in cosmic black and stardust silver. The QuantumLeap X is also water-resistant up to 50 meters."
+  }'
 ```
-Open your browser to `http://localhost:8501`.
 
----
-## Testing and Evaluation
+### Ask a question
 
-### Running Automated Tests
-The project includes unit and integration tests with `pytest`.
 ```bash
-pytest
+curl -X POST http://127.0.0.1:8000/api/v1/chat \
+  -H "Content-Type: application/json" \
+  -d '{"query": "What is the phone made of?"}'
 ```
 
-### Running the Evaluation Script
-The evaluation script tests the RAG pipeline against the `eval/gold_truth.jsonl` dataset.
+### Streamlit UI
+
 ```bash
-python run_eval.py
+pip install -r requirements.txt
+streamlit run streamlit_app.py     # http://localhost:8501
+```
+
+## Tests and evaluation
+
+```bash
+pytest               # API tests
+python run_eval.py   # needs the stack running and product-001 ingested
+```
+
+`run_eval.py` sends each question in `eval/gold_truth.jsonl` to `/chat` and
+reports the **retrieval hit rate**: the share of questions for which at least
+one expected chunk ID is among the chunks the answer was built from. It also
+prints each generated answer next to the reference answer for manual review.
+
+## Layout
+
+```
+app/main.py           API: ingestion, multi-query retrieval, reranking, generation
+streamlit_app.py      chat UI
+run_eval.py           gold-set retrieval evaluation
+eval/                 evaluation questions with expected chunk IDs
+models/               bundled embedding and reranker models (Git LFS)
+tests/                API tests
 ```
